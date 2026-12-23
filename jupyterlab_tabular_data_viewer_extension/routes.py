@@ -24,6 +24,7 @@ import pyarrow as pa
 
 from .readers import (
     _served_type,
+    check_parquet_size,
     get_file_type,
     is_binary_placeholder,
     list_excel_sheets,
@@ -449,6 +450,7 @@ class ParquetMetadataHandler(APIHandler):
                 if file_type == "parquet":
                     # Parquet has a metadata-only fast path - no need to read data
                     parquet_file = pq.ParquetFile(str(abs_path))
+                    check_parquet_size(parquet_file)
                     schema = parquet_file.schema_arrow
                     total_rows = parquet_file.metadata.num_rows
                 else:

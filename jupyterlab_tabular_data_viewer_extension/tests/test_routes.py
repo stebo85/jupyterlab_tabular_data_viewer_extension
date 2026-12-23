@@ -4785,3 +4785,84 @@ def test_requests_for_one_uncached_table_read_the_file_once(tmp_path, monkeypatc
 
     assert len(reads) == 1, "two requests each read the whole file"
     assert len(tables) == 2 and tables[0] is tables[1]
+
+
+def _limit_file(directory, kind, rows):
+    """A two-column file of `rows` rows, header not counted."""
+    import sqlite3
+
+    import openpyxl
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    directory.mkdir(exist_ok=True)
+    path = directory / f"limit.{kind}"
+    path.unlink(missing_ok=True)
+    values = [(i, i * 2) for i in range(rows)]
+    if kind == "parquet":
+        # Not nullable, so a row is exactly 16 bytes with no null bitmap
+        schema = pa.schema([pa.field(name, pa.int64(), False) for name in "ab"])
+        pq.write_table(pa.table(list(zip(*values)), schema=schema), path)
+    elif kind == "sqlite":
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE t (a INTEGER, b INTEGER)")
+            conn.executemany("INSERT INTO t VALUES (?, ?)", values)
+        conn.close()
+    else:
+        book = openpyxl.Workbook()
+        for row in [("a", "b"), *values]:
+            book.active.append(row)
+        book.save(path)
+    return f"data/{path.name}"
+
+
+@pytest.mark.parametrize(
+    "kind,name,at_limit",
+    [
+        ("parquet", "MAX_PARQUET_BYTES", 100 * 16),
+        ("sqlite", "MAX_SQLITE_CELLS", 100 * 2),
+        ("xlsx", "MAX_XLSX_CELLS", 101 * 2),
+    ],
+)
+async def test_table_past_the_limit_is_refused(
+    jp_fetch, jp_root_dir, monkeypatch, kind, name, at_limit
+):
+    """A table at the limit opens; one row more is a 400 that says why."""
+    import jupyterlab_tabular_data_viewer_extension.readers as readers
+
+    monkeypatch.setattr(readers, name, at_limit)
+
+    async def fetch(endpoint, path):
+        return await jp_fetch(
+            "jupyterlab-tabular-data-viewer-extension",
+            endpoint,
+            method="POST",
+            body=json.dumps({"path": path, "offset": 0, "limit": 1}),
+            raise_error=False,
+        )
+
+    path = _limit_file(jp_root_dir / "data", kind, 100)
+    for endpoint in ("metadata", "data"):
+        response = await fetch(endpoint, path)
+        assert response.code == 200
+        assert json.loads(response.body)["totalRows"] == 100
+
+    path = _limit_file(jp_root_dir / "data", kind, 101)
+    for endpoint in ("metadata", "data"):
+        response = await fetch(endpoint, path)
+        assert response.code == 400
+        assert "too large to preview" in json.loads(response.body)["error"]
+
+
+def test_parquet_text_is_counted_while_reading(tmp_path, monkeypatch):
+    """Text has no width in the footer, so it is counted batch by batch."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import jupyterlab_tabular_data_viewer_extension.readers as readers
+
+    path = tmp_path / "text.parquet"
+    pq.write_table(pa.table({"t": ["x" * 1000] * 1000}), path)
+    monkeypatch.setattr(readers, "MAX_PARQUET_BYTES", 500_000)
+    with pytest.raises(ValueError, match="too large to preview"):
+        readers.read_as_arrow_table(str(path))
