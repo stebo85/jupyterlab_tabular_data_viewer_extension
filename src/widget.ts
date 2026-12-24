@@ -1466,6 +1466,11 @@ export class TabularDataViewer extends Widget {
   private _showError(message: string): void {
     this._tbody.innerHTML = '';
     this._selectedRow = null; // Clear row selection on error
+    if (this._columns.length === 0) {
+      // Without columns the table is as wide as the row numbers: too narrow
+      this._colgroup.innerHTML = '';
+      this._table.style.width = '100%';
+    }
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = this._columns.length || 1;

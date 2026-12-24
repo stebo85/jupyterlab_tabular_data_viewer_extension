@@ -58,6 +58,7 @@ describe('TabularDataViewer', () => {
     expect(cells()).toContain('too large to preview');
     expect(tabs().map(tab => tab.textContent)).toEqual(['aaa', 'zzz']);
     expect(active()).toBe('aaa');
+    expect(viewer.node.querySelectorAll('col')).toHaveLength(0);
 
     tabs()[1].click();
     await settle();
