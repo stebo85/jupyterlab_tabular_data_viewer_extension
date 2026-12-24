@@ -439,13 +439,12 @@ class ParquetMetadataHandler(APIHandler):
             # ArrowInvalid is itself a ValueError, so a damaged parquet lands
             # here too instead of escaping as a 500 with a traceback.
             file_type = get_file_type(str(abs_path))
+            sheets = []
             try:
                 if file_type == "excel":
                     sheets = list_excel_sheets(str(abs_path))
                 elif file_type == "sqlite":
                     sheets = list_sqlite_tables(str(abs_path))
-                else:
-                    sheets = []
 
                 if file_type == "parquet":
                     # Parquet has a metadata-only fast path - no need to read data
@@ -470,8 +469,13 @@ class ParquetMetadataHandler(APIHandler):
                     schema = table.schema
                     total_rows = len(table)
             except ValueError as e:
+                # With the sheets, so that the others can still be opened
                 self.set_status(400)
-                self.finish(json.dumps({"error": str(e)}))
+                self.finish(
+                    json.dumps(
+                        {"error": str(e), "sheets": sheets, "sourceType": file_type}
+                    )
+                )
                 return
 
             # Extract column information. The parquet fast path reports the

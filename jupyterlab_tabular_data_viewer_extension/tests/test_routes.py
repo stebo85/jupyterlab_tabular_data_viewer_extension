@@ -4866,3 +4866,113 @@ def test_parquet_text_is_counted_while_reading(tmp_path, monkeypatch):
     monkeypatch.setattr(readers, "MAX_PARQUET_BYTES", 500_000)
     with pytest.raises(ValueError, match="too large to preview"):
         readers.read_as_arrow_table(str(path))
+
+
+@pytest.mark.parametrize("kind", ["dictionary", "list"])
+def test_parquet_is_counted_as_it_is_served(tmp_path, monkeypatch, kind):
+    """A dictionary or a list takes far more memory as text than in the file."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    import jupyterlab_tabular_data_viewer_extension.readers as readers
+
+    if kind == "dictionary":
+        column = pa.array(["x" * 1000] * 100).dictionary_encode()
+    else:
+        column = pa.array([[True] * 100] * 100)
+    path = tmp_path / "nested.parquet"
+    pq.write_table(pa.table({"c": column}), path)
+
+    readers._cache_clear()
+    size = readers.read_as_arrow_table(str(path)).nbytes
+    assert size > 10 * column.nbytes
+
+    readers._cache_clear()
+    monkeypatch.setattr(readers, "MAX_PARQUET_BYTES", size - 1)
+    with pytest.raises(ValueError, match="too large to preview"):
+        readers.read_as_arrow_table(str(path))
+
+
+def test_short_xlsx_rows_are_counted_at_full_width(tmp_path, monkeypatch):
+    """Every row is filled up to the widest one, which takes the same memory."""
+    import openpyxl
+
+    import jupyterlab_tabular_data_viewer_extension.readers as readers
+
+    path = tmp_path / "sparse.xlsx"
+    book = openpyxl.Workbook()
+    book.active.append([f"c{i}" for i in range(20)])
+    for i in range(99):
+        book.active.append([i])
+    book.save(path)
+
+    monkeypatch.setattr(readers, "MAX_XLSX_CELLS", 20 * 100)
+    assert readers._read_excel(str(path)).num_rows == 99
+    monkeypatch.setattr(readers, "MAX_XLSX_CELLS", 20 * 100 - 1)
+    with pytest.raises(ValueError, match="too large to preview"):
+        readers._read_excel(str(path))
+
+
+def test_sqlite_rows_added_after_the_count_are_not_read(tmp_path, monkeypatch):
+    """The count and the read see the same rows, whatever another writer does."""
+    import sqlite3
+
+    import jupyterlab_tabular_data_viewer_extension.readers as readers
+
+    path = tmp_path / "live.db"
+    writer = sqlite3.connect(path)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE t (a INTEGER)")
+    writer.execute("INSERT INTO t VALUES (1)")
+    writer.commit()
+
+    def check_then_write(size, limit, unit):
+        writer.execute("INSERT INTO t VALUES (2)")
+        writer.commit()
+
+    monkeypatch.setattr(readers, "_check_size", check_then_write)
+    assert readers._read_sqlite(str(path)).num_rows == 1
+    assert readers._read_sqlite(str(path)).num_rows == 2
+    writer.close()
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "sqlite"])
+async def test_too_large_first_sheet_still_lists_the_others(
+    jp_fetch, jp_root_dir, monkeypatch, kind
+):
+    """The tab bar needs the names to open a sheet that is small enough."""
+    import sqlite3
+
+    import openpyxl
+
+    import jupyterlab_tabular_data_viewer_extension.readers as readers
+
+    path = jp_root_dir / f"sheets.{kind}"
+    if kind == "xlsx":
+        book = openpyxl.Workbook()
+        book.active.title = "aaa"
+        for i in range(10):
+            book.active.append([i])
+        book.create_sheet("zzz").append(["a"])
+        book.save(path)
+    else:
+        with sqlite3.connect(path) as conn:
+            conn.execute("CREATE TABLE aaa (a INTEGER)")
+            conn.executemany("INSERT INTO aaa VALUES (?)", [(i,) for i in range(10)])
+            conn.execute("CREATE TABLE zzz (a INTEGER)")
+        conn.close()
+    monkeypatch.setattr(readers, "MAX_XLSX_CELLS", 5)
+    monkeypatch.setattr(readers, "MAX_SQLITE_CELLS", 5)
+
+    codes = {}
+    for sheet in (None, "zzz"):
+        response = await jp_fetch(
+            "jupyterlab-tabular-data-viewer-extension",
+            "metadata",
+            method="POST",
+            body=json.dumps({"path": path.name, "sheet": sheet}),
+            raise_error=False,
+        )
+        codes[sheet] = response.code
+        assert json.loads(response.body)["sheets"] == ["aaa", "zzz"]
+    assert codes == {None: 400, "zzz": 200}

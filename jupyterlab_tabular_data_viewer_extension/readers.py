@@ -418,6 +418,8 @@ def _read_excel(file_path, sheet=None):
 
     header_row, data_rows = rows[0], rows[1:]
     width = max(len(header_row), max((len(row) for row in data_rows), default=0))
+    # Short rows are filled up to the widest one
+    _check_size(width * len(rows), MAX_XLSX_CELLS, "cells")
     names = _header_names(header_row, width)
 
     columns = {}
@@ -779,6 +781,8 @@ def _read_sqlite(file_path, table=None):
         raise ValueError(f"Table not found: {table}")
     ident = _quote_ident(table)
     with _sqlite_conn(file_path) as conn:
+        # One transaction, so the rows counted below are the rows read
+        conn.execute("BEGIN")
         # table_xinfo, not table_info: table_info omits generated columns, which
         # `SELECT *` returns, so building the select list from it silently
         # dropped them from the grid. xinfo's trailing `hidden` flag is 0 for an
@@ -873,7 +877,6 @@ def _read_sqlite(file_path, table=None):
 # cure because a reopen produces the same key.
 # ---------------------------------------------------------------------------
 
-#
 # The same as the largest parquet table that opens. A table that does not fit the
 # cache is read again for every page.
 _CACHE_MAX_BYTES = MAX_PARQUET_BYTES
@@ -994,13 +997,35 @@ def _read_parquet(file_path):
     """
     with pq.ParquetFile(file_path) as parquet_file:
         check_parquet_size(parquet_file)
+        schema = parquet_file.schema_arrow
+        for index, field in enumerate(schema):
+            served = _served_type(field.type)
+            if served != field.type:
+                schema = schema.set(index, pa.field(field.name, served))
         batches = []
         size = 0
         for batch in parquet_file.iter_batches():
+            # Counted as served: a dictionary or a list is larger as text
+            columns = [_served_column(column) for column in batch.columns]
+            batch = pa.RecordBatch.from_arrays(columns, schema=schema)
             size += batch.nbytes
             _check_size(size, MAX_PARQUET_BYTES, "bytes in memory")
             batches.append(batch)
-        return pa.Table.from_batches(batches, parquet_file.schema_arrow)
+        return pa.Table.from_batches(batches, schema)
+
+
+def _served_column(column):
+    """A parquet column converted to the type `_served_type` gives for it."""
+    served = _served_type(column.type)
+    if served == column.type:
+        return column
+    if pa.types.is_nested(column.type):
+        # arrow has no cast from a nested type to string
+        return pa.array(
+            [None if v is None else _json_text(v) for v in column.to_pylist()],
+            pa.string(),
+        )
+    return column.cast(served)
 
 
 def check_parquet_size(parquet_file):
@@ -1011,7 +1036,7 @@ def check_parquet_size(parquet_file):
     bits = 0
     for field in parquet_file.schema_arrow:
         try:
-            bits += field.type.bit_width
+            bits += _served_type(field.type).bit_width
         except ValueError:
             continue  # text and nested types have no fixed width
     size = parquet_file.metadata.num_rows * bits // 8
@@ -1033,22 +1058,7 @@ def _read_uncached(file_path, sheet):
     """
     ft = get_file_type(file_path)
     if ft == "parquet":
-        table = _read_parquet(file_path)
-        for index, field in enumerate(table.schema):
-            served = _served_type(field.type)
-            if served == field.type:
-                continue
-            column = table.column(index)
-            if pa.types.is_nested(field.type):
-                # arrow has no cast from a nested type to string
-                values = column.to_pylist()
-                column = pa.array(
-                    [None if v is None else _json_text(v) for v in values], pa.string()
-                )
-            else:
-                column = column.cast(served)
-            table = table.set_column(index, field.name, column)
-        return table
+        return _read_parquet(file_path)
     try:
         if ft == "excel":
             return _read_excel(file_path, sheet)
