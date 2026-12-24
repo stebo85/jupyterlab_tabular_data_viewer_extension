@@ -154,14 +154,17 @@ INF = math.inf
 def _excel_cannot_hold(column):
     """Whether a date or timestamp column has values an Excel cell cannot hold.
 
-    A cell has no time zone, and its dates start on 1900-01-01.
+    A cell has no time zone, and its dates start on 1900-01-01. A timestamp on
+    that day is written as a time alone, so timestamps start one day later.
     """
+    first = datetime(1900, 1, 1)
     if pa.types.is_timestamp(column.type):
         if column.type.tz is not None:
             return True
+        first = datetime(1900, 1, 2)
     elif not pa.types.is_date(column.type):
         return False
-    first = pa.scalar(datetime(1900, 1, 1), pa.timestamp("s")).cast(column.type)
+    first = pa.scalar(first, pa.timestamp("s")).cast(column.type)
     return bool(pc.any(pc.less(column, first)).as_py())
 
 

@@ -4816,6 +4816,12 @@ async def test_xlsx_export_writes_dates_excel_cannot_hold_as_text(jp_fetch, jp_r
                     [datetime(1899, 12, 30, 6), None], pa.timestamp("ms")
                 ),
                 "first_day": pa.array([date(1900, 1, 1), None]),
+                "first_time": pa.array(
+                    [datetime(1900, 1, 1, 12), None], pa.timestamp("us")
+                ),
+                "second_day_time": pa.array(
+                    [datetime(1900, 1, 2, 12), None], pa.timestamp("us")
+                ),
                 "plain_time": pa.array(
                     [datetime(2024, 1, 1, 12), None], pa.timestamp("us")
                 ),
@@ -4836,7 +4842,9 @@ async def test_xlsx_export_writes_dates_excel_cannot_hold_as_text(jp_fetch, jp_r
             "1850-05-01",
             "1899-12-30T06:00:00",
             datetime(1900, 1, 1),
+            "1900-01-01T12:00:00",
+            datetime(1900, 1, 2, 12),
             datetime(2024, 1, 1, 12),
         ),
-        (None, "1950-05-01", None, None, None),
+        (None, "1950-05-01", None, None, None, None, None),
     ]
